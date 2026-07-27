@@ -16,7 +16,7 @@ agent = AIAgent()
 
 
 async def start_bot():
-    """Sadece polling ile çalışan basit bot."""
+    """Polling ile çalışan bot."""
     app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
     
     # Handlers
@@ -30,15 +30,17 @@ async def start_bot():
     app.add_handler(CommandHandler("continue", cmd_continue))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     
-    # Start
+    # Initialize
     await app.initialize()
     await app.start()
-    await app.updater.start_polling(drop_pending_updates=True)
-    logger.info("Bot başlatıldı!")
     
-    # Keep alive
-    while True:
-        await asyncio.sleep(10)
+    # Start polling - DON'T AWAIT, run in background
+    app.updater.start_polling(drop_pending_updates=True)
+    print("Bot baslatildi!")
+    
+    # Keep running
+    stop = asyncio.Event()
+    await stop.wait()
 
 
 # Handlers
