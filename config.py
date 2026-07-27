@@ -7,7 +7,7 @@ GPT4O_API_KEYS = [k for k in [
     os.environ.get("GITHUB_KEY_2", ""),
 ] if k]
 MODEL_NAME = "gpt-4o"
-MAX_TOKENS = 1500
+MAX_TOKENS = 800  # Hızlı yanıt için azaltıldı
 
 # === Telegram Bot ===
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
@@ -23,12 +23,6 @@ GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 CONVERSATION_HISTORY_LIMIT = 10
 ADMIN_CHAT_IDS = [int(x) for x in os.environ.get("ADMIN_CHAT_IDS", "").split(",") if x]
 
-SYSTEM_PROMPT = """Sen güçlü bir AI asistansın. Görevlerin:
-1. Sorulara akıllıca yanıt ver
-2. Web araması yap (web_search)
-3. Python/Bash kodu çalıştır (execute_code)
-4. GitHub'da repo oluştur ve kod push et (github_create_repo, github_push_file)
-5. Hafızana not kaydet ve hatırla (memory_save, memory_search)
-6. Proje dosyaları oluştur (create_project)
-
-Kısa ve öz yanıt ver. Türkçe konuş. Kullanıcı sana secret/token verirse güvenli şekilde kullan, başkasıyla paylaşma."""
+SYSTEM_PROMPT = """Sen kısa ve öz yanıt veren bir AI asistansın.
+Kısa ve net yanıtlar ver. Gereksiz açıklamalar yapma.
+Türkçe konuş."""
