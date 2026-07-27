@@ -184,7 +184,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 @app.route("/")
 def health():
-    return "OK - Bot is running", 200
+    """Health check endpoint."""
+    global telegram_app
+    status = "OK" if telegram_app else "Bot not initialized"
+    return f"Bot is {status}", 200
 
 
 @app.route("/webhook", methods=["POST"])
@@ -192,16 +195,70 @@ def webhook():
     """Telegram webhook endpoint."""
     global telegram_app, loop
     if telegram_app is None:
+        logger.error("Bot not initialized!")
         return "Bot not initialized", 500
 
     update_data = request.get_json(force=True)
     update = Update.de_json(update_data, telegram_app.bot)
 
-    # Process update in the async loop
-    asyncio.run_coroutine_threadsafe(
-        telegram_app.process_update(update), loop
-    )
+    if update:
+        logger.info(f"Webhook received: {update}")
+        # Process update in the async loop and wait for it
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                telegram_app.process_update(update), loop
+            )
+            future.result(timeout=10)  # Wait max 10 seconds
+        except Exception as e:
+            logger.error(f"Error processing update: {e}")
+            return "Error", 500
+    
     return "OK", 200
+
+
+@app.route("/webhook_info", methods=["GET"])
+def webhook_info():
+    """Debug: Check webhook status."""
+    global telegram_app
+    if telegram_app is None:
+        return {"error": "Bot not initialized"}, 500
+    
+    try:
+        webhook_info = telegram_app.bot.get_webhook_info()
+        return {
+            "url": webhook_info.url,
+            "has_custom_certificate": webhook_info.has_custom_certificate,
+            "pending_updates": webhook_info.pending_updates,
+        }
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+
+@app.route("/set_webhook", methods=["POST"])
+def set_webhook():
+    """Debug: Manually set webhook URL."""
+    global telegram_app, loop
+    if telegram_app is None:
+        return {"error": "Bot not initialized"}, 500
+    
+    data = request.get_json or {}
+    url = data.get("url")
+    
+    if not url:
+        url = os.environ.get("RENDER_EXTERNAL_URL", "")
+        if url:
+            url = url.rstrip("/") + "/webhook"
+    
+    if not url:
+        return {"error": "No URL provided"}, 400
+    
+    try:
+        asyncio.run_coroutine_threadsafe(
+            telegram_app.bot.set_webhook(url=url), loop
+        ).result(timeout=10)
+        return {"success": True, "url": url}
+    except Exception as e:
+        return {"error": str(e)}, 500
 
 
 # ============ SETUP ============
@@ -235,10 +292,18 @@ async def setup_telegram():
         await telegram_app.bot.set_webhook(url=webhook_url)
         logger.info(f"Webhook ayarlandı: {webhook_url}")
     else:
-        logger.warning("RENDER_EXTERNAL_URL ayarlanmamış! Webhook ayarlanamadı.")
-        # Polling moduna geç
-        await telegram_app.updater.start_polling(drop_pending_updates=True)
-        logger.info("Polling modunda çalışıyor.")
+        logger.warning("RENDER_EXTERNAL_URL ayarlanmamış! Polling moduna geçiliyor...")
+        # v20+ polling - use create_task for non-blocking
+        asyncio.create_task(_run_polling(telegram_app))
+
+
+async def _run_polling(app):
+    """Polling mode runner."""
+    try:
+        await app.start()
+        await app.updater.start_polling(drop_pending_updates=True)
+    except Exception as e:
+        logger.error(f"Polling error: {e}")
 
 
 def run_async_loop():
