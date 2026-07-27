@@ -267,6 +267,7 @@ class AIAgent:
                 "messages": messages,
                 "max_tokens": config.MAX_TOKENS,
                 "temperature": 0.7,
+                "timeout": 30,  # 30 saniye timeout
             }
             if tools:
                 kwargs["tools"] = tools
