@@ -49,6 +49,11 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/secret <isim> <değer> - Secret kaydet\n"
         "/secrets - Kayıtlı secret isimlerini göster\n"
         "/status - Bot durumu\n\n"
+        "🔧 Kurtarma Komutları:\n"
+        "/continue - Agent takıldığında devam et\n"
+        "/abort - Takılma durumunda işlemi iptal et\n"
+        "/checkpoint - Konuşma durumunu kaydet\n"
+        "/resume - Kayıtlı durumdan devam et\n\n"
         "💡 Örnekler:\n"
         "• 'Python ile fibonacci yaz ve çalıştır'\n"
         "• 'my-app adında GitHub repo oluştur'\n"
@@ -119,6 +124,45 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
 
 
+# ============ KURTARMA KOMUTLARI ============
+
+async def cmd_checkpoint(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Konuşma durumunu kaydet."""
+    chat_id = update.message.chat_id
+    result = agent.save_checkpoint(chat_id)
+    await update.message.reply_text(result)
+
+
+async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Kayıtlı durumdan devam et."""
+    chat_id = update.message.chat_id
+    result = agent.load_checkpoint(chat_id)
+    await update.message.reply_text(result)
+
+
+async def cmd_abort(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Takılma durumunda işlemi iptal et."""
+    chat_id = update.message.chat_id
+    result = agent.set_abort(chat_id)
+    await update.message.reply_text(result)
+
+
+async def cmd_continue(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Agent takıldığında devam etmesini söyle."""
+    chat_id = update.message.chat_id
+    
+    # Continue için özel mesaj ekleyip işle
+    await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+    
+    reply = agent.process_message(chat_id, "/continue devam et")
+    
+    if len(reply) > 4000:
+        for i in range(0, len(reply), 4000):
+            await update.message.reply_text(reply[i:i+4000])
+    else:
+        await update.message.reply_text(f"🔄 {reply}")
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_message = update.message.text
     chat_id = update.message.chat_id
@@ -174,6 +218,11 @@ async def setup_telegram():
     telegram_app.add_handler(CommandHandler("secret", cmd_secret))
     telegram_app.add_handler(CommandHandler("secrets", cmd_secrets))
     telegram_app.add_handler(CommandHandler("status", cmd_status))
+    # Kurtarma komutları
+    telegram_app.add_handler(CommandHandler("checkpoint", cmd_checkpoint))
+    telegram_app.add_handler(CommandHandler("resume", cmd_resume))
+    telegram_app.add_handler(CommandHandler("abort", cmd_abort))
+    telegram_app.add_handler(CommandHandler("continue", cmd_continue))
     telegram_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
     await telegram_app.initialize()

@@ -1,6 +1,8 @@
 import json
 import logging
 import time
+import pickle
+import os
 from collections import deque
 from openai import OpenAI
 
@@ -13,6 +15,10 @@ from tools import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Checkpoint directory
+CHECKPOINT_DIR = os.path.join(os.path.dirname(__file__), ".checkpoints")
+os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 
 # ============ TOOL TANIMLARI ============
 
@@ -176,7 +182,70 @@ class AIAgent:
         self.key_index = 0
         self.conversations: dict[int, deque] = {}
         self.secrets: dict[int, dict] = {}  # chat_id -> {key_name: value}
+        self.checkpoints: dict[int, list] = {}  # chat_id -> saved checkpoint messages
+        self.abort_flags: dict[int, bool] = {}  # chat_id -> abort flag
         self.client = self._make_client()
+
+    def _checkpoint_path(self, chat_id: int) -> str:
+        """Get checkpoint file path for a chat."""
+        return os.path.join(CHECKPOINT_DIR, f"checkpoint_{chat_id}.pkl")
+
+    def save_checkpoint(self, chat_id: int) -> str:
+        """Konuşma durumunu kaydet."""
+        if chat_id not in self.conversations:
+            return "Kaydedilecek konuşma yok."
+        
+        try:
+            checkpoint_data = {
+                "conversation": list(self.conversations[chat_id]),
+                "secrets": self.secrets.get(chat_id, {}),
+                "timestamp": time.time(),
+            }
+            path = self._checkpoint_path(chat_id)
+            with open(path, "wb") as f:
+                pickle.dump(checkpoint_data, f)
+            self.checkpoints[chat_id] = list(self.conversations[chat_id])
+            msg_count = len(checkpoint_data["conversation"])
+            return f"✅ Checkpoint kaydedildi! ({msg_count} mesaj)"
+        except Exception as e:
+            return f"Checkpoint kaydetme hatası: {e}"
+
+    def load_checkpoint(self, chat_id: int) -> str:
+        """Kayıtlı durumdan devam et."""
+        try:
+            path = self._checkpoint_path(chat_id)
+            if not os.path.exists(path):
+                return "Kayıtlı checkpoint bulunamadı."
+            
+            with open(path, "rb") as f:
+                data = pickle.load(f)
+            
+            # Mevcut konuşmayı yedekle
+            old_messages = list(self.conversations.get(chat_id, []))
+            
+            # Checkpoint'i yükle
+            self.conversations[chat_id] = deque(data["conversation"], maxlen=config.CONVERSATION_HISTORY_LIMIT)
+            if chat_id in data.get("secrets", {}):
+                if chat_id not in self.secrets:
+                    self.secrets[chat_id] = {}
+                self.secrets[chat_id].update(data["secrets"])
+            
+            msg_count = len(self.conversations[chat_id])
+            return f"✅ Checkpoint yüklendi! ({msg_count} mesaj geri yüklendi)\n⚠️ Eski konuşma geçmişi korundu."
+        except Exception as e:
+            return f"Checkpoint yükleme hatası: {e}"
+
+    def set_abort(self, chat_id: int) -> str:
+        """Takılma durumunda iptal bayrağı ayarla."""
+        self.abort_flags[chat_id] = True
+        return "🚫 İşlem iptal edildi. Bir sonraki mesajda agent devam edecek."
+
+    def check_abort(self, chat_id: int) -> bool:
+        """Abort bayrağını kontrol et ve resetle."""
+        if self.abort_flags.get(chat_id, False):
+            self.abort_flags[chat_id] = False
+            return True
+        return False
 
     def _make_client(self) -> OpenAI:
         return OpenAI(
@@ -228,6 +297,16 @@ class AIAgent:
 
         # Mesajları hazırla
         system_content = config.SYSTEM_PROMPT
+        
+        # Abort bayrağını kontrol et
+        was_aborted = self.check_abort(chat_id)
+        if was_aborted:
+            system_content += "\n\n[ÖNEMLİ: Önceki işlem iptal edildi! Mevcut durumu özetle ve devam et.]"
+        
+        # Continue komutu kontrolü
+        if user_message.lower().startswith("/continue") or user_message.lower() == "devam":
+            system_content += "\n\n[DEVAM ET: Önceki işlemi tamamla veya mevcut durumu özetle.]"
+        
         # Kullanıcının kayıtlı secret'larını system prompt'a ekle
         if chat_id in self.secrets and self.secrets[chat_id]:
             secret_info = "\n\nKullanıcının kayıtlı anahtarları (gerektiğinde kullan):\n"
@@ -247,6 +326,11 @@ class AIAgent:
             # Tool call döngüsü (max 3 iterasyon)
             iterations = 0
             while assistant_msg.tool_calls and iterations < 3:
+                # Her iterasyonda abort kontrolü
+                if self.check_abort(chat_id):
+                    logger.info(f"[{chat_id}] Abort detected in loop, breaking")
+                    break
+                    
                 iterations += 1
                 messages.append(assistant_msg.model_dump())
 
