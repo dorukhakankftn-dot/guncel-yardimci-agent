@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 import threading
 from flask import Flask
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
@@ -15,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 agent = AIAgent()
 
-# ============ FLASK (Render PORT binding - ANA THREAD) ============
+# ============ FLASK (Render PORT binding) ============
 
 flask_app = Flask(__name__)
 
@@ -84,20 +85,33 @@ async def handle_message(update, context):
 
 
 def run_telegram_bot():
-    """Telegram bot'u ayrı thread'de çalıştır."""
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+    """Telegram bot'u ayrı thread'de çalıştır. Conflict olursa bekleyip tekrar dene."""
+    max_retries = 5
+    for attempt in range(max_retries):
+        try:
+            app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
 
-    app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("help", cmd_help))
-    app.add_handler(CommandHandler("reset", cmd_reset))
-    app.add_handler(CommandHandler("status", cmd_status))
-    app.add_handler(CommandHandler("checkpoint", cmd_checkpoint))
-    app.add_handler(CommandHandler("resume", cmd_resume))
-    app.add_handler(CommandHandler("abort", cmd_abort))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+            app.add_handler(CommandHandler("start", cmd_start))
+            app.add_handler(CommandHandler("help", cmd_help))
+            app.add_handler(CommandHandler("reset", cmd_reset))
+            app.add_handler(CommandHandler("status", cmd_status))
+            app.add_handler(CommandHandler("checkpoint", cmd_checkpoint))
+            app.add_handler(CommandHandler("resume", cmd_resume))
+            app.add_handler(CommandHandler("abort", cmd_abort))
+            app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    logger.info("Telegram bot polling başlatıldı!")
-    app.run_polling(drop_pending_updates=True)
+            logger.info(f"Telegram bot polling başlatılıyor (deneme {attempt + 1})...")
+            app.run_polling(drop_pending_updates=True)
+        except Exception as e:
+            logger.warning(f"Bot hatası: {e}")
+            if "Conflict" in str(e):
+                wait_time = 10 * (attempt + 1)
+                logger.info(f"Conflict hatası, {wait_time}s beklenip tekrar denenecek...")
+                time.sleep(wait_time)
+            else:
+                logger.error(f"Beklenmeyen hata: {e}")
+                time.sleep(5)
+    logger.error("Bot başlatılamadı, max retry aşıldı.")
 
 
 # ============ MAIN ============
@@ -110,12 +124,12 @@ if __name__ == "__main__":
         logger.error("GITHUB_KEY_1 ayarlanmamış!")
         exit(1)
 
-    # Telegram bot'u ARKA PLANDA başlat
+    # Telegram bot'u ARKA PLANDA başlat (daemon thread)
     bot_thread = threading.Thread(target=run_telegram_bot, daemon=True)
     bot_thread.start()
     logger.info("Telegram bot thread başlatıldı.")
 
-    # Flask ANA THREAD'de çalışsın (Render port binding için)
+    # Flask ANA THREAD'de - PORT'a HEMEN bind et
     port = int(os.environ.get("PORT", 10000))
     logger.info(f"Flask başlatılıyor port {port}...")
     flask_app.run(host="0.0.0.0", port=port)
