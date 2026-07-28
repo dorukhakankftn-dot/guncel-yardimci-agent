@@ -6,17 +6,14 @@ from telegram import Update
 import config
 from agent import AIAgent
 
-logging.basicConfig(
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 agent = AIAgent()
 
 
-async def start_bot():
-    """Polling ile çalışan bot."""
+async def main():
+    """Main function."""
     app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
     
     # Handlers
@@ -30,22 +27,20 @@ async def start_bot():
     app.add_handler(CommandHandler("continue", cmd_continue))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     
-    # Initialize
+    # Start
     await app.initialize()
     await app.start()
+    await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+    print("Bot calisiyor!")
     
-    # Start polling - DON'T AWAIT, run in background
-    app.updater.start_polling(drop_pending_updates=True)
-    print("Bot baslatildi!")
-    
-    # Keep running
-    stop = asyncio.Event()
-    await stop.wait()
+    # Run forever
+    while True:
+        await asyncio.sleep(3600)
 
 
 # Handlers
 async def cmd_start(update, context): await update.message.reply_text("Calisiyorum!")
-async def cmd_help(update, context): await update.message.reply_text("/start /help /reset /status /checkpoint /resume /abort /continue")
+async def cmd_help(update, context): await update.message.reply_text("/start /help /reset /status")
 async def cmd_reset(update, context):
     if update.message.chat_id in agent.conversations:
         agent.conversations[update.message.chat_id].clear()
@@ -78,11 +73,11 @@ async def handle_message(update, context):
 
 if __name__ == "__main__":
     if not config.TELEGRAM_BOT_TOKEN:
-        logger.error("TELEGRAM_BOT_TOKEN yok!")
+        print("HATA: TELEGRAM_BOT_TOKEN yok!")
         exit(1)
     if not config.GPT4O_API_KEYS:
-        logger.error("GPT4O_API_KEY yok!")
+        print("HATA: GPT4O_API_KEY yok!")
         exit(1)
     
-    logger.info("Basliyor...")
-    asyncio.run(start_bot())
+    print("Basliyor...")
+    asyncio.run(main())
