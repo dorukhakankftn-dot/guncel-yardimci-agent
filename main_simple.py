@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 agent = AIAgent()
 
-# ============ FLASK (Render health check için) ============
+# ============ FLASK (Render PORT binding - ANA THREAD) ============
 
 flask_app = Flask(__name__)
 
@@ -28,12 +28,6 @@ def health():
 @flask_app.route("/health")
 def health_check():
     return "OK", 200
-
-
-def run_flask():
-    """Flask'ı ayrı thread'de çalıştır (Render PORT binding için)."""
-    port = int(os.environ.get("PORT", 10000))
-    flask_app.run(host="0.0.0.0", port=port)
 
 
 # ============ TELEGRAM HANDLERS ============
@@ -89,23 +83,8 @@ async def handle_message(update, context):
         await update.message.reply_text(f"Hata: {str(e)[:200]}")
 
 
-# ============ MAIN ============
-
-if __name__ == "__main__":
-    if not config.TELEGRAM_BOT_TOKEN:
-        logger.error("TELEGRAM_BOT_TOKEN ayarlanmamış!")
-        exit(1)
-    if not config.GPT4O_API_KEYS:
-        logger.error("GITHUB_KEY_1 ayarlanmamış!")
-        exit(1)
-
-    # Flask'ı arka planda başlat (Render health check)
-    flask_thread = threading.Thread(target=run_flask, daemon=True)
-    flask_thread.start()
-    logger.info("Flask health check başlatıldı.")
-
-    # Telegram bot - run_polling() kullan (stabil yöntem)
-    logger.info("Bot başlatılıyor...")
+def run_telegram_bot():
+    """Telegram bot'u ayrı thread'de çalıştır."""
     app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", cmd_start))
@@ -117,4 +96,26 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("abort", cmd_abort))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
+    logger.info("Telegram bot polling başlatıldı!")
     app.run_polling(drop_pending_updates=True)
+
+
+# ============ MAIN ============
+
+if __name__ == "__main__":
+    if not config.TELEGRAM_BOT_TOKEN:
+        logger.error("TELEGRAM_BOT_TOKEN ayarlanmamış!")
+        exit(1)
+    if not config.GPT4O_API_KEYS:
+        logger.error("GITHUB_KEY_1 ayarlanmamış!")
+        exit(1)
+
+    # Telegram bot'u ARKA PLANDA başlat
+    bot_thread = threading.Thread(target=run_telegram_bot, daemon=True)
+    bot_thread.start()
+    logger.info("Telegram bot thread başlatıldı.")
+
+    # Flask ANA THREAD'de çalışsın (Render port binding için)
+    port = int(os.environ.get("PORT", 10000))
+    logger.info(f"Flask başlatılıyor port {port}...")
+    flask_app.run(host="0.0.0.0", port=port)
