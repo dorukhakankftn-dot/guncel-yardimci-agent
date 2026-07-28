@@ -1,9 +1,10 @@
 import logging
 import os
 import time
+import asyncio
 import threading
 from flask import Flask
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
+import httpx
 
 import config
 from agent import AIAgent
@@ -16,120 +17,136 @@ logger = logging.getLogger(__name__)
 
 agent = AIAgent()
 
-# ============ FLASK (Render PORT binding) ============
+# ============ FLASK APP ============
 
-flask_app = Flask(__name__)
+app = Flask(__name__)
 
 
-@flask_app.route("/")
+@app.route("/")
 def health():
     return "OK", 200
 
 
-@flask_app.route("/health")
+@app.route("/health")
 def health_check():
     return "OK", 200
 
 
-# ============ TELEGRAM HANDLERS ============
+# ============ TELEGRAM BOT (httpx ile manuel polling) ============
 
-async def cmd_start(update, context):
-    await update.message.reply_text("Çalışıyorum!")
-
-
-async def cmd_help(update, context):
-    await update.message.reply_text(
-        "/start - Botu başlat\n"
-        "/help - Yardım\n"
-        "/reset - Geçmişi sıfırla\n"
-        "/status - Durum\n"
-        "/checkpoint - Durumu kaydet\n"
-        "/resume - Kayıtlı durumdan devam\n"
-        "/abort - İşlemi iptal et"
-    )
+BOT_API = f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}"
 
 
-async def cmd_reset(update, context):
-    chat_id = update.message.chat_id
-    if chat_id in agent.conversations:
-        agent.conversations[chat_id].clear()
-    await update.message.reply_text("Sıfırlandı.")
-
-
-async def cmd_status(update, context):
-    await update.message.reply_text(f"Model: {config.MODEL_NAME}\nDurum: Aktif")
-
-
-async def cmd_checkpoint(update, context):
-    result = agent.save_checkpoint(update.message.chat_id)
-    await update.message.reply_text(result)
-
-
-async def cmd_resume(update, context):
-    result = agent.load_checkpoint(update.message.chat_id)
-    await update.message.reply_text(result)
-
-
-async def cmd_abort(update, context):
-    result = agent.set_abort(update.message.chat_id)
-    await update.message.reply_text(result)
-
-
-async def handle_message(update, context):
+def telegram_send(chat_id, text):
+    """Mesaj gönder."""
     try:
-        reply = agent.process_message(update.message.chat_id, update.message.text)
-        await update.message.reply_text(reply[:4000])
+        httpx.post(
+            f"{BOT_API}/sendMessage",
+            json={"chat_id": chat_id, "text": text[:4000]},
+            timeout=10,
+        )
     except Exception as e:
-        logger.error(f"Hata: {e}")
-        await update.message.reply_text(f"Hata: {str(e)[:200]}")
+        logger.error(f"Mesaj gönderme hatası: {e}")
 
 
-def run_telegram_bot():
-    """Telegram bot'u ayrı thread'de çalıştır. Conflict olursa bekleyip tekrar dene."""
-    max_retries = 5
-    for attempt in range(max_retries):
+def handle_update(update):
+    """Gelen update'i işle."""
+    try:
+        message = update.get("message", {})
+        if not message:
+            return
+
+        chat_id = message.get("chat", {}).get("id")
+        text = message.get("text", "")
+        if not chat_id or not text:
+            return
+
+        # Komutlar
+        if text == "/start":
+            telegram_send(chat_id, "Çalışıyorum!")
+        elif text == "/help":
+            telegram_send(chat_id, "/start /help /reset /status /checkpoint /resume /abort")
+        elif text == "/reset":
+            if chat_id in agent.conversations:
+                agent.conversations[chat_id].clear()
+            telegram_send(chat_id, "Sıfırlandı.")
+        elif text == "/status":
+            telegram_send(chat_id, f"Model: {config.MODEL_NAME}\nDurum: Aktif")
+        elif text == "/checkpoint":
+            telegram_send(chat_id, agent.save_checkpoint(chat_id))
+        elif text == "/resume":
+            telegram_send(chat_id, agent.load_checkpoint(chat_id))
+        elif text == "/abort":
+            telegram_send(chat_id, agent.set_abort(chat_id))
+        elif not text.startswith("/"):
+            # Normal mesaj - agent'a gönder
+            reply = agent.process_message(chat_id, text)
+            telegram_send(chat_id, reply)
+
+    except Exception as e:
+        logger.error(f"Update işleme hatası: {e}")
+
+
+def polling_loop():
+    """Manuel long polling döngüsü."""
+    offset = 0
+    logger.info("Telegram polling başlatıldı.")
+
+    # Önce eski update'leri temizle
+    try:
+        resp = httpx.get(
+            f"{BOT_API}/getUpdates",
+            params={"offset": -1, "timeout": 0},
+            timeout=10,
+        )
+        data = resp.json()
+        if data.get("ok") and data.get("result"):
+            offset = data["result"][-1]["update_id"] + 1
+            logger.info(f"Eski update'ler temizlendi, offset: {offset}")
+    except Exception as e:
+        logger.warning(f"İlk getUpdates hatası: {e}")
+
+    while True:
         try:
-            app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+            resp = httpx.get(
+                f"{BOT_API}/getUpdates",
+                params={"offset": offset, "timeout": 25},
+                timeout=30,
+            )
+            data = resp.json()
 
-            app.add_handler(CommandHandler("start", cmd_start))
-            app.add_handler(CommandHandler("help", cmd_help))
-            app.add_handler(CommandHandler("reset", cmd_reset))
-            app.add_handler(CommandHandler("status", cmd_status))
-            app.add_handler(CommandHandler("checkpoint", cmd_checkpoint))
-            app.add_handler(CommandHandler("resume", cmd_resume))
-            app.add_handler(CommandHandler("abort", cmd_abort))
-            app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+            if data.get("ok"):
+                for update in data.get("result", []):
+                    offset = update["update_id"] + 1
+                    handle_update(update)
 
-            logger.info(f"Telegram bot polling başlatılıyor (deneme {attempt + 1})...")
-            app.run_polling(drop_pending_updates=True)
+        except httpx.TimeoutException:
+            continue
         except Exception as e:
-            logger.warning(f"Bot hatası: {e}")
-            if "Conflict" in str(e):
-                wait_time = 10 * (attempt + 1)
-                logger.info(f"Conflict hatası, {wait_time}s beklenip tekrar denenecek...")
-                time.sleep(wait_time)
-            else:
-                logger.error(f"Beklenmeyen hata: {e}")
-                time.sleep(5)
-    logger.error("Bot başlatılamadı, max retry aşıldı.")
+            logger.error(f"Polling hatası: {e}")
+            time.sleep(3)
+
+
+# ============ BAŞLATMA ============
+
+def start_bot_thread():
+    """Bot polling'i arka plan thread'inde başlat."""
+    time.sleep(2)  # Flask'ın bind etmesini bekle
+    polling_loop()
+
+
+# Bot thread'ini başlat
+if config.TELEGRAM_BOT_TOKEN and config.GPT4O_API_KEYS:
+    bot_thread = threading.Thread(target=start_bot_thread, daemon=True)
+    bot_thread.start()
+    logger.info("Bot thread başlatıldı.")
+else:
+    logger.warning("Token eksik, bot başlatılmadı.")
 
 
 # ============ MAIN ============
 
 if __name__ == "__main__":
-    if not config.TELEGRAM_BOT_TOKEN:
-        logger.error("TELEGRAM_BOT_TOKEN ayarlanmamış!")
-        exit(1)
-    if not config.GPT4O_API_KEYS:
-        logger.error("GITHUB_KEY_1 ayarlanmamış!")
-        exit(1)
-
-    # Telegram bot'u ARKA PLANDA başlat (daemon thread)
-    bot_thread = threading.Thread(target=run_telegram_bot, daemon=True)
-    bot_thread.start()
-    logger.info("Telegram bot thread başlatıldı.")
-
-    # Flask ANA THREAD'de - PORT'a HEMEN bind et
     port = int(os.environ.get("PORT", 10000))
     logger.info(f"Flask başlatılıyor port {port}...")
-    flask_app.run(host="0.0.0.0", port=port)
+    app.run(host="0.0.0.0", port=port)
