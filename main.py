@@ -9,10 +9,15 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 agent = AIAgent()
+app = None
+bot = None
 
 
 async def main():
+    global app, bot
+    
     app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+    bot = app.bot
     
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
@@ -25,12 +30,21 @@ async def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     
     await app.initialize()
+    await app.start()
     
-    async with app:
-        await app.start()
-        await app.updater.start_polling()
-        logger.info("Bot calisiyor!")
-        await asyncio.Event().wait()
+    logger.info("Bot baslatildi!")
+    
+    # Manual polling - no Updater needed
+    offset = 0
+    while True:
+        try:
+            updates = await bot.get_updates(offset=offset, timeout=10)
+            for update in updates:
+                await app.process_update(update)
+                offset = update.update_id + 1
+        except Exception as e:
+            logger.error(f"Polling hatasi: {e}")
+            await asyncio.sleep(5)
 
 
 async def cmd_start(update, context): await update.message.reply_text("Calisiyorum!")
