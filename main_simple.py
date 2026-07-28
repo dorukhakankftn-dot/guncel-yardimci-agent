@@ -1,10 +1,8 @@
 import logging
-import asyncio
-import threading
 import os
+import threading
 from flask import Flask
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
-from telegram import Update
 
 import config
 from agent import AIAgent
@@ -38,7 +36,7 @@ def run_flask():
     flask_app.run(host="0.0.0.0", port=port)
 
 
-# ============ TELEGRAM BOT ============
+# ============ TELEGRAM HANDLERS ============
 
 async def cmd_start(update, context):
     await update.message.reply_text("Çalışıyorum!")
@@ -52,8 +50,7 @@ async def cmd_help(update, context):
         "/status - Durum\n"
         "/checkpoint - Durumu kaydet\n"
         "/resume - Kayıtlı durumdan devam\n"
-        "/abort - İşlemi iptal et\n"
-        "/continue - Devam et"
+        "/abort - İşlemi iptal et"
     )
 
 
@@ -65,7 +62,7 @@ async def cmd_reset(update, context):
 
 
 async def cmd_status(update, context):
-    await update.message.reply_text(f"Model: {config.MODEL_NAME}\nDurum: Aktif ✓")
+    await update.message.reply_text(f"Model: {config.MODEL_NAME}\nDurum: Aktif")
 
 
 async def cmd_checkpoint(update, context):
@@ -83,43 +80,16 @@ async def cmd_abort(update, context):
     await update.message.reply_text(result)
 
 
-async def cmd_continue(update, context):
-    reply = agent.process_message(update.message.chat_id, "devam")
-    await update.message.reply_text(reply[:4000])
-
-
 async def handle_message(update, context):
     try:
         reply = agent.process_message(update.message.chat_id, update.message.text)
         await update.message.reply_text(reply[:4000])
     except Exception as e:
         logger.error(f"Hata: {e}")
-        await update.message.reply_text(f"Hata oluştu: {str(e)[:200]}")
+        await update.message.reply_text(f"Hata: {str(e)[:200]}")
 
 
-async def start_bot():
-    """Telegram bot polling başlat."""
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
-
-    app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("help", cmd_help))
-    app.add_handler(CommandHandler("reset", cmd_reset))
-    app.add_handler(CommandHandler("status", cmd_status))
-    app.add_handler(CommandHandler("checkpoint", cmd_checkpoint))
-    app.add_handler(CommandHandler("resume", cmd_resume))
-    app.add_handler(CommandHandler("abort", cmd_abort))
-    app.add_handler(CommandHandler("continue", cmd_continue))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-
-    await app.initialize()
-    await app.start()
-    await app.updater.start_polling(drop_pending_updates=True)
-    logger.info("Telegram bot başlatıldı!")
-
-    # Keep alive
-    while True:
-        await asyncio.sleep(10)
-
+# ============ MAIN ============
 
 if __name__ == "__main__":
     if not config.TELEGRAM_BOT_TOKEN:
@@ -134,6 +104,17 @@ if __name__ == "__main__":
     flask_thread.start()
     logger.info("Flask health check başlatıldı.")
 
-    # Telegram bot'u başlat
+    # Telegram bot - run_polling() kullan (stabil yöntem)
     logger.info("Bot başlatılıyor...")
-    asyncio.run(start_bot())
+    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("reset", cmd_reset))
+    app.add_handler(CommandHandler("status", cmd_status))
+    app.add_handler(CommandHandler("checkpoint", cmd_checkpoint))
+    app.add_handler(CommandHandler("resume", cmd_resume))
+    app.add_handler(CommandHandler("abort", cmd_abort))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+
+    app.run_polling(drop_pending_updates=True)
